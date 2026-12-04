@@ -18,6 +18,12 @@ frequent ones that together cover --coverage (default 0.99) of the corpus's toke
     python tools/draft_vocab.py --gguf <model>-00001-of-0000N.gguf --base data/draft_vocab_en.bin \
         --corpus fr1.txt fr2.txt ... --coverage 0.99 --out data/draft_vocab_fr.bin
 
+To build a fresh Latin + ASCII + code subset directly from a model's full vocabulary (for example Qwen4-35B-A3B's
+248,320-token vocabulary, keeping ASCII, code, extended Latin diacritics, and special tokens while dropping
+CJK/Cyrillic/Arabic/Indic scripts for a compact ~143K Q4_0 draft head):
+
+    python tools/draft_vocab.py --gguf qwen4-35b-a3b-trunk40.gguf --preset latin --out mtp-rt-iq4nl/draft_vocab.bin
+
 It prints the share of the corpus's occurrences outside the base and outside the new subset.  --add and --corpus
 can be combined.
 """
@@ -95,10 +101,42 @@ def outside(counts: Counter, ids) -> float:
     return sum(c for i, c in counts.items() if i not in have) / total if total else 0.0
 
 
+def is_latin_char(ch: str) -> bool:
+    c = ord(ch)
+    return (
+        c <= 0x024F                  # ASCII + Latin-1 Supplement + Latin Extended-A/B (European Latin, math ops)
+        or 0x1E00 <= c <= 0x1EFF     # Latin Extended Additional
+        or 0x2000 <= c <= 0x27BF     # General punctuation, arrows, box drawing, math symbols
+    )
+
+
+def latin_subset(tok) -> list[int]:
+    """Return sorted token ids covering ASCII, code, extended Latin diacritics, byte pieces, and specials."""
+    n = len(tok.tokens)
+    specials = set(getattr(tok, "special_ids", ()) or ())
+    ids: list[int] = []
+    for i in range(n):
+        if i < 256 or i in specials:
+            ids.append(i)
+            continue
+        t = token_text(tok, i)
+        if t is None:
+            # Special token (e.g. <|im_end|>, <|endoftext|>) or multi-byte UTF-8 piece: keep specials & short byte pieces
+            raw_tok = tok.tokens[i]
+            if isinstance(raw_tok, str) and raw_tok.startswith("<|") and raw_tok.endswith("|>"):
+                ids.append(i)
+            continue
+        if t and all(is_latin_char(ch) for ch in t):
+            ids.append(i)
+    return ids
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gguf", required=True, help="the model's (first) GGUF file: its vocabulary")
     ap.add_argument("--base", help="the subset to extend (int32 ids)")
+    ap.add_argument("--preset", choices=("latin",), default="",
+                    help="build a fresh subset from the GGUF vocabulary ('latin' keeps ASCII, code, extended Latin, specials)")
     ap.add_argument("--add", default="", help="comma list: han, kana, hangul, cjk_punct, cjk, cyrillic, arabic")
     ap.add_argument("--corpus", nargs="+", default=[], help="UTF-8 text files in the language to add (#597)")
     ap.add_argument("--coverage", type=float, default=0.99,
@@ -110,7 +148,12 @@ def main() -> int:
     tok = ST.Tokenizer.from_gguf(a.gguf)
     n = len(tok.tokens)
     kinds = [scripts_of(t) if (t := token_text(tok, i)) is not None else set() for i in range(n)]
-    base = list(array("i", Path(a.base).read_bytes())) if a.base else []
+    if a.preset and a.base:
+        sys.exit("--preset and --base cannot be combined")
+    if a.preset == "latin":
+        base = latin_subset(tok)
+    else:
+        base = list(array("i", Path(a.base).read_bytes())) if a.base else []
     if any(i < 0 or i >= n for i in base):
         sys.exit(f"{a.base} has ids outside the vocabulary ({n})")
 

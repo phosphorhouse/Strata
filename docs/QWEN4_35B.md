@@ -93,13 +93,14 @@ Raw report: [2026-12-03-qwen4-35b-a3b-3x-v100](bench-results/2026-12-03-qwen4-35
       --experts iq4_nl
 
   python terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256 --out expert-profile.bin
+  python terminal/tools/draft_vocab.py --gguf qwen4-35b-a3b-trunk40.gguf --preset latin --out mtp-rt-iq4nl/draft_vocab.bin
   ```
 
   `--experts iq4_nl` keeps all 256 MTP experts in 432 MiB VRAM (497 MiB total with dense Q8_0 weights); `--experts
   native` preserves the original Q8_0 bytes (816 MiB experts, 881 MiB total).
-  Pairing a trimmed `--mtp-draft-vocab` (e.g. ASCII + Latin/Turkish subset, ~130K tokens) with `--mtp-q4 all` cuts
-  the draft head read from 398 MiB (Q6_K) to 144 MiB (Q4_0) and reduces per-round drafting latency from ~6.7 ms to
-  ~2.6 ms with no change to target-model output quality.
+  Pairing a trimmed `--mtp-draft-vocab` (e.g. ASCII + Latin/European subset via `draft_vocab.py --preset latin`) with
+  `--mtp-q4 all` cuts the draft head read from 398 MiB (Q6_K) to ~144-157 MiB (Q4_0) and reduces per-round drafting
+  latency from ~6.7 ms to ~2.6 ms with no change to target-model output quality.
 
   Measured on a single **RTX 5070 Ti Laptop 12 GB + Ryzen 9 9955HX + 32 GB DDR5** (Windows 11, CUDA 13.2 `sm_120`,
   `UD-IQ4_XS`, `--prefill auto --max-context 409600 --yarn-orig-ctx 1048576 --kv int8 --kv-resident 20480
@@ -110,7 +111,6 @@ Raw report: [2026-12-03-qwen4-35b-a3b-3x-v100](bench-results/2026-12-03-qwen4-35
   - 18K-28K OpenCode multi-turn session (3,991 tok across 5 turns): **123.9 - 137.5 tok/s** decode (91.5 - 93.0% expert
     VRAM hit, 99.55 - 99.69% KV VRAM hit); prefill **2,089.1 tok/s** on 18.3K cold prompt and **2,203.0 tok/s** on 6.9K
     incremental prompt at 28K context (up from 1,205 - 1,501 tok/s with fixed `--prefill 2048`)
-  - Non-English technical prose (Turkish, 320 tok): **120.0 tok/s** (89.9% expert VRAM hit)
   - **Native 1M RoPE note:** Qwen4-35B-A3B carries `qwen4exp.context_length = 1048576` natively (`rope.freq_base = 1e7`).
     Passing `--yarn-orig-ctx 1048576` without `--rope-scaling` keeps native unscaled RoPE and silences the false 262K
     context warning when running above 262,144 tokens.

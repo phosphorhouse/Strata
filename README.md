@@ -16,10 +16,9 @@ Measured locally on a **single 12 GB laptop GPU** (RTX 5070 Ti Laptop 12 GB GDDR
 
 | Workload | Decode Speed | Expert VRAM Hit | KV VRAM Hit | Notes |
 | --- | ---: | ---: | ---: | --- |
-| Fresh TypeScript generation (`360 tok`) | **136.6 tok/s** | 91.3% | 99.63% | 130K Latin/code draft vocab (`143.8 MiB` Q4\_0 head) |
+| Fresh TypeScript generation (`360 tok`) | **136.6 tok/s** | 91.3% | 99.63% | Compact Latin/code draft vocab (`143.8 MiB` Q4\_0 head) |
 | Iterative code edit (`480 tok`, `--lookup-chain 2`) | **187.2 tok/s** | 89.1% | 99.81% | 359/411 drafts accepted (87.3%) |
 | 18K-28K OpenCode agent session (`3,991 tok`) | **123.9 - 137.5 tok/s** | 91.5 - 93.0% | 99.55 - 99.69% | Prefill: **`2,089 tok/s`** (18.3K cold) / **`2,203 tok/s`** (6.9K at 28K ctx) |
-| Non-English technical prose (Turkish, `320 tok`) | **120.0 tok/s** | 89.9% | 99.59% | Full Turkish diacritic coverage in draft vocab |
 
 **Build and pack from source:**
 
@@ -41,13 +40,16 @@ python terminal/tools/qwen4_mtp_rt.py \
       --gguf mtp-Qwen4-35B-A3B-Q8_0.gguf \
       --out  mtp-rt-iq4nl --experts iq4_nl
 
-# 4. Generate a 40x256 expert cache profile
+# 4. Generate a 40x256 expert cache profile and optional Latin/code draft vocab (~143K tokens)
 python terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256 --out expert-profile.bin
+python terminal/tools/draft_vocab.py --gguf qwen4-35b-a3b-trunk40.gguf --preset latin --out mtp-rt-iq4nl/draft_vocab.bin
 ```
 
 Full recipe, flags, and multi-GPU / 1M context notes: [docs/QWEN4_35B.md](docs/QWEN4_35B.md).
 
-**Current limits:** Requires compiling `strata` from source with `-DSTRATA_GEOMETRY=q4_lite` (no prebuilt release binaries on this fork). Tested on Windows CUDA 13.2 (`sm_120`); vision (`mmproj`) on `q4_lite` is not wired yet. Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) will supersede this fork once official `q4_lite` releases ship.
+**Prebuilt Windows binary:** Download `strata-q4_lite-win64-cuda13.zip` (`sm_75;86;89;120` + PTX, RTX 20/30/40/50, requires CUDA 13 runtime DLLs or NVIDIA CUDA 13 Toolkit) from [Releases](https://github.com/phosphorhouse/Strata/releases), or build from source above.
+
+**Current limits:** Tested on Windows CUDA 13.2 (`sm_120`); vision (`mmproj`) on `q4_lite` is not wired yet. Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) will supersede this fork once official `q4_lite` releases ship.
 
 ---
 
@@ -293,9 +295,8 @@ Bu repo, [Niko1221/Strata](https://github.com/Niko1221/Strata) (`v0.2.25` / moto
   - Sıfırdan TypeScript kodu: **`136.6 tok/s`** (`%91.3` VRAM hit)
   - Kod düzenleme (`--lookup-chain 2`): **`187.2 tok/s`** (`%87.3` taslak kabul)
   - 18K-28K OpenCode oturumu: **`123.9 - 137.5 tok/s`** (**`2,089 tok/s`** soğuk 18.3K okuma, **`2,203 tok/s`** 28K bağlamda 6.9K okuma)
-  - Türkçe teknik metin: **`120.0 tok/s`**
-- **Kısıtlar:** Hazır `.exe` dağıtmıyor, `-DSTRATA_GEOMETRY=q4_lite` ile kaynaktan derleme gerektirir; görsel (`mmproj`) tarafı `q4_lite` için henüz bağlı değil. Resmi upstream release çıktığında ona geçmeniz önerilir.
-- **Kurulum adımları:** Yukarıdaki 4 komutu çalıştırıp motoru `--prefill auto --mtp mtp-rt-iq4nl --mtp-hnorm stream --mtp-q4 all --spec 5 --spec-min-p 0.4 --lookup-chain 2 --kv int8 --kv-resident 20480 --yarn-orig-ctx 1048576` bayrakları ve `STRATA_PREFILL_CPU_SHARE=auto` ortam değişkeniyle başlatabilirsiniz. Ayrıntılar [docs/QWEN4_35B.md](docs/QWEN4_35B.md) dosyasındadır.
+- **Kısıtlar ve hazır ikili dosya:** Windows RTX 20/30/40/50 (`sm_75;86;89;120` + PTX) için derlenmiş `strata-q4_lite-win64-cuda13.zip` [Releases](https://github.com/phosphorhouse/Strata/releases) sayfasında mevcuttur (CUDA 13 çalışma zamanı gerektirir); isterseniz `-DSTRATA_GEOMETRY=q4_lite` ile kaynaktan da derleyebilirsiniz. Görsel (`mmproj`) tarafı `q4_lite` için henüz bağlı değil. Resmi upstream release çıktığında ona geçmeniz önerilir.
+- **Kurulum adımları:** Yukarıdaki komutlarla trunk, `mtp-rt-iq4nl`, `expert-profile.bin` ve isteğe bağlı `draft_vocab.py --preset latin` dosyalarını üretip motoru `--prefill auto --mtp mtp-rt-iq4nl --mtp-draft-vocab mtp-rt-iq4nl/draft_vocab.bin --mtp-hnorm stream --mtp-q4 all --spec 5 --spec-min-p 0.4 --lookup-chain 2 --kv int8 --kv-resident 20480 --yarn-orig-ctx 1048576` bayrakları ve `STRATA_PREFILL_CPU_SHARE=auto` ortam değişkeniyle başlatabilirsiniz. Ayrıntılar [docs/QWEN4_35B.md](docs/QWEN4_35B.md) dosyasındadır.
 
 </details>
 

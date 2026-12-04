@@ -49,6 +49,33 @@ class Coverage(unittest.TestCase):
         self.assertNotIn("arabic", DV.scripts_of("hello world"))
         self.assertNotIn("arabic", DV.scripts_of("привет"))
 
+    def test_latin_subset_keeps_ascii_extended_latin_and_specials_drops_non_latin(self):
+        class FakeTok:
+            def __init__(self):
+                # 256 byte placeholders + representative tokens past 255
+                self.tokens = [f"b{i}" for i in range(256)] + [
+                    "const",           # 256: ASCII code -> keep
+                    "résumé",          # 257: Latin-1 diacritics -> keep
+                    "Łódź",            # 258: Latin Extended-A -> keep
+                    "→",               # 259: arrow symbol -> keep
+                    "你好",             # 260: Han -> drop
+                    "привет",          # 261: Cyrillic -> drop
+                    "مرحبا",           # 262: Arabic -> drop
+                    "<|im_end|>",      # 263: special token -> keep
+                ]
+                self.special_ids = {263}
+
+            def token_bytes(self, i: int) -> bytes:
+                if i == 263:
+                    raise KeyError(i)
+                return self.tokens[i].encode("utf-8")
+
+        ids = set(DV.latin_subset(FakeTok()))
+        for keep in (0, 255, 256, 257, 258, 259, 263):
+            self.assertIn(keep, ids)
+        for drop in (260, 261, 262):
+            self.assertNotIn(drop, ids)
+
 
 if __name__ == "__main__":
     unittest.main()
