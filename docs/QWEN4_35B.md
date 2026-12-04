@@ -97,6 +97,17 @@ Raw report: [2026-12-03-qwen4-35b-a3b-3x-v100](bench-results/2026-12-03-qwen4-35
 
   `--experts iq4_nl` keeps all 256 MTP experts in 432 MiB VRAM (497 MiB total with dense Q8_0 weights); `--experts
   native` preserves the original Q8_0 bytes (816 MiB experts, 881 MiB total).
+  Pairing a trimmed `--mtp-draft-vocab` (e.g. ASCII + Latin/Turkish subset, ~130K tokens) with `--mtp-q4 all` cuts
+  the draft head read from 398 MiB (Q6_K) to 144 MiB (Q4_0) and reduces per-round drafting latency from ~6.7 ms to
+  ~2.6 ms with no change to target-model output quality.
+
+  Measured on a single **RTX 5070 Ti Laptop 12 GB + Ryzen 9 9955HX + 32 GB DDR5** (Windows 11, CUDA 13.2 `sm_120`,
+  `UD-IQ4_XS`, `--max-context 409600 --kv int8 --kv-resident 20480 --vram-reserve-mib 256 --mtp-hnorm stream
+  --mtp-q4 all --spec 5 --spec-min-p 0.4 --lookup-chain 2`):
+  - Fresh TypeScript generation (360 tok): **136.6 tok/s** (91.3% expert VRAM hit, 99.63% KV VRAM hit)
+  - Iterative code edit (480 tok): **187.2 tok/s** (359/411 drafts accepted)
+  - 18K-23K OpenCode multi-turn session (1,624 tok): **120.2 - 141.0 tok/s** (18K prompt prefill: 1,501 tok/s)
+  - Non-English technical prose (Turkish, 320 tok): **120.0 tok/s** (89.9% expert VRAM hit)
 - **KV formats.** `--kv fp16|int8|q4_0|k8v4` are the existing ones; no bf16/fp8 storage on this path.
 
 ## 6. Multi-GPU and parallel slots (all measured)

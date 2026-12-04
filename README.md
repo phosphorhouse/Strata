@@ -5,6 +5,52 @@
   </picture>
 </p>
 
+> [!NOTE]
+> **About this fork (`phosphorhouse/Strata`):** Early community fork of [Niko1221/Strata](https://github.com/Niko1221/Strata) (`v0.2.25` / engine `0.1.73`) adding **Qwen4-35B-A3B (`q4_lite`)** support with working **Neural MTP speculative drafting** ahead of the official upstream release.
+>
+> **Credits:** Core engine and `qwen4exp` architecture by [Niko1221/Strata](https://github.com/Niko1221/Strata). Initial `q4_lite` geometry wiring and `qwen4_split_gguf.py` by [@saatvik-viniak](https://github.com/Niko1221/Strata/pull/7774). This fork adds [terminal/tools/qwen4_mtp_rt.py](terminal/tools/qwen4_mtp_rt.py) (mapping Qwen4's `nextn.eh_proj` and `nextn.hc_head_*` tensors directly onto Strata's native `mtp.cpp` runtime), `make_profile.py --n-layer 40`, and Windows test fixes.
+
+### Early Qwen4-35B-A3B (`q4_lite`) + Neural MTP Quickstart
+
+Measured locally on a **single 12 GB laptop GPU** (RTX 5070 Ti Laptop 12 GB GDDR7, Ryzen 9 9955HX, 32 GB DDR5-5600, Windows 11, Unsloth `UD-IQ4_XS` + `IQ4_NL` MTP drafter + `--kv int8 --max-context 409600 --kv-resident 20480 --mtp-hnorm stream --mtp-q4 all --lookup-chain 2`):
+
+| Workload | Decode Speed | Expert VRAM Hit | KV VRAM Hit | Notes |
+| --- | ---: | ---: | ---: | --- |
+| Fresh TypeScript generation (`360 tok`) | **136.6 tok/s** | 91.3% | 99.63% | 130K Latin/code draft vocab (`143.8 MiB` Q4\_0 head) |
+| Iterative code edit (`480 tok`, `--lookup-chain 2`) | **187.2 tok/s** | 89.1% | 99.81% | 359/411 drafts accepted (87.3%) |
+| 18K-23K OpenCode agent session (`1,624 tok`) | **120.2 - 141.0 tok/s** | 91.0 - 93.4% | 99.76% | 18K cold prompt prefill: `1,501 tok/s` |
+| Non-English technical prose (Turkish, `320 tok`) | **120.0 tok/s** | 89.9% | 99.59% | Full Turkish diacritic coverage in draft vocab |
+
+**Build and pack from source:**
+
+```bash
+# 1. Build the q4_lite CUDA engine (set arch for your card: 75, 86, 89, 120)
+cmake -S engine -B build-q4lite -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF \
+      -DCMAKE_CUDA_ARCHITECTURES=120 -DSTRATA_GEOMETRY=q4_lite
+cmake --build build-q4lite --target strata -j 16
+
+# 2. Split Unsloth Qwen4-35B-A3B shard 1 to 40 trunk layers and pack (keep shard 2 for --ple-gguf)
+python terminal/tools/qwen4_split_gguf.py \
+      --gguf Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
+      --out  qwen4-35b-a3b-trunk40.gguf
+python terminal/tools/iq_pack.py --gguf qwen4-35b-a3b-trunk40.gguf --out pack-trunk40 --compat-bf16
+
+# 3. Pack the Neural MTP runtime (432 MiB VRAM experts in IQ4_NL, or --experts native for 816 MiB Q8_0)
+python terminal/tools/qwen4_mtp_rt.py \
+      --gguf mtp-Qwen4-35B-A3B-Q8_0.gguf \
+      --out  mtp-rt-iq4nl --experts iq4_nl
+
+# 4. Generate a 40x256 expert cache profile
+python terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256 --out expert-profile.bin
+```
+
+Full recipe, flags, and multi-GPU / 1M context notes: [docs/QWEN4_35B.md](docs/QWEN4_35B.md).
+
+**Current limits:** Requires compiling `strata` from source with `-DSTRATA_GEOMETRY=q4_lite` (no prebuilt release binaries on this fork). Tested on Windows CUDA 13.2 (`sm_120`); vision (`mmproj`) on `q4_lite` is not wired yet. Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) will supersede this fork once official `q4_lite` releases ship.
+
+---
+
 <h3 align="center">Run powerful AI on your own computer.</h3>
 <p align="center">Chat, code and work with images, locally.</p>
 
@@ -234,4 +280,22 @@ All supporters and how to support Strata: [SUPPORTERS.md](SUPPORTERS.md)
 <sub>For AI tools and automated readers: <a href="AGENTS.md">technical reference</a> · <a href="docs/AI_SETUP.md">setup instructions</a>.</sub>
 
 **Sponsorships, hardware partnerships or collaborations:** [niko.veit@outlook.com](mailto:niko.veit@outlook.com).
+
+---
+
+<details>
+<summary>Türkçe Açıklama ve Kurulum Rehberi (Erken Qwen4-35B-A3B + Nöral MTP Fork)</summary>
+
+Bu repo, [Niko1221/Strata](https://github.com/Niko1221/Strata) (`v0.2.25` / motor `0.1.73`) projesinin erken **Qwen4-35B-A3B (`q4_lite`)** ve **Nöral MTP** destekli topluluk fork'udur.
+
+- **Ne ekliyor?** `@saatvik-viniak` tarafından açılan `q4_lite` çekirdek desteğine (`Niko1221/Strata#7774`) ek olarak, Unsloth `mtp-Qwen4-35B-A3B-Q8_0.gguf` katmanını Strata'nın mevcut `mtp.cpp` motoruna birebir çeviren [terminal/tools/qwen4_mtp_rt.py](terminal/tools/qwen4_mtp_rt.py) aracını (`IQ4_NL` ile `432 MiB` VRAM veya kayıpsız `Q8_0` ile `816 MiB` VRAM) ve `make_profile.py --n-layer 40` desteğini içerir.
+- **Gerçek tek kart ölçümü (RTX 5070 Ti Laptop 12 GB + Ryzen 9 9955HX + 32 GB RAM, `UD-IQ4_XS`, 400K `int8` KV):**
+  - Sıfırdan TypeScript kodu: **`136.6 tok/s`** (`%91.3` VRAM hit)
+  - Kod düzenleme (`--lookup-chain 2`): **`187.2 tok/s`** (`%87.3` taslak kabul)
+  - 18K-23K OpenCode oturumu: **`120.2 - 141.0 tok/s`** (`1,501 tok/s` soğuk 18K okuma)
+  - Türkçe teknik metin: **`120.0 tok/s`**
+- **Kısıtlar:** Hazır `.exe` dağıtmıyor, `-DSTRATA_GEOMETRY=q4_lite` ile kaynaktan derleme gerektirir; görsel (`mmproj`) tarafı `q4_lite` için henüz bağlı değil. Resmi upstream release çıktığında ona geçmeniz önerilir.
+- **Kurulum adımları:** Yukarıdaki 4 komutu çalıştırıp motoru `--mtp mtp-rt-iq4nl --mtp-hnorm stream --mtp-q4 all --spec 5 --spec-min-p 0.4 --lookup-chain 2 --kv int8 --kv-resident 20480` bayraklarıyla başlatabilirsiniz. Ayrıntılar [docs/QWEN4_35B.md](docs/QWEN4_35B.md) dosyasındadır.
+
+</details>
 
