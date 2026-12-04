@@ -102,12 +102,18 @@ Raw report: [2026-12-03-qwen4-35b-a3b-3x-v100](bench-results/2026-12-03-qwen4-35
   ~2.6 ms with no change to target-model output quality.
 
   Measured on a single **RTX 5070 Ti Laptop 12 GB + Ryzen 9 9955HX + 32 GB DDR5** (Windows 11, CUDA 13.2 `sm_120`,
-  `UD-IQ4_XS`, `--max-context 409600 --kv int8 --kv-resident 20480 --vram-reserve-mib 256 --mtp-hnorm stream
-  --mtp-q4 all --spec 5 --spec-min-p 0.4 --lookup-chain 2`):
+  `UD-IQ4_XS`, `--prefill auto --max-context 409600 --yarn-orig-ctx 1048576 --kv int8 --kv-resident 20480
+  --vram-reserve-mib 256 --mtp-hnorm stream --mtp-q4 all --spec 5 --spec-min-p 0.4 --lookup-chain 2`,
+  `STRATA_PREFILL_CPU_SHARE=auto`):
   - Fresh TypeScript generation (360 tok): **136.6 tok/s** (91.3% expert VRAM hit, 99.63% KV VRAM hit)
   - Iterative code edit (480 tok): **187.2 tok/s** (359/411 drafts accepted)
-  - 18K-23K OpenCode multi-turn session (1,624 tok): **120.2 - 141.0 tok/s** (18K prompt prefill: 1,501 tok/s)
+  - 18K-28K OpenCode multi-turn session (3,991 tok across 5 turns): **123.9 - 137.5 tok/s** decode (91.5 - 93.0% expert
+    VRAM hit, 99.55 - 99.69% KV VRAM hit); prefill **2,089.1 tok/s** on 18.3K cold prompt and **2,203.0 tok/s** on 6.9K
+    incremental prompt at 28K context (up from 1,205 - 1,501 tok/s with fixed `--prefill 2048`)
   - Non-English technical prose (Turkish, 320 tok): **120.0 tok/s** (89.9% expert VRAM hit)
+  - **Native 1M RoPE note:** Qwen4-35B-A3B carries `qwen4exp.context_length = 1048576` natively (`rope.freq_base = 1e7`).
+    Passing `--yarn-orig-ctx 1048576` without `--rope-scaling` keeps native unscaled RoPE and silences the false 262K
+    context warning when running above 262,144 tokens.
 - **KV formats.** `--kv fp16|int8|q4_0|k8v4` are the existing ones; no bf16/fp8 storage on this path.
 
 ## 6. Multi-GPU and parallel slots (all measured)
