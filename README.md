@@ -49,6 +49,8 @@ Full recipe, flags, and multi-GPU / 1M context notes: [docs/QWEN4_35B.md](docs/Q
 
 **Prebuilt Windows binary:** Download `strata-q4_lite-win64-cuda13.zip` (`sm_75;86;89;120` + PTX, RTX 20/30/40/50, requires CUDA 13 runtime DLLs or NVIDIA CUDA 13 Toolkit) from [Releases](https://github.com/phosphorhouse/Strata/releases), or build from source above.
 
+**Windows quick-launch scripts:** Copy an example config from [terminal/examples/](terminal/examples/) into `terminal/strata-qwen4-ud-iq4_xs.json` (or `-1m.json`), edit your model paths, then use `Start-Qwen4-Full.bat`, `Start-Qwen4-1M.bat`, `Stop-Strata.bat`, `Live-Monitor.bat`, or `Enable-LargePages-Admin.bat` (grants Windows 2 MiB Large Pages once, then reboot).
+
 **Current limits:** Tested on Windows CUDA 13.2 (`sm_120`); vision (`mmproj`) on `q4_lite` is not wired yet. Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) will supersede this fork once official `q4_lite` releases ship.
 
 ---
