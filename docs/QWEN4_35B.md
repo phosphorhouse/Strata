@@ -1,0 +1,155 @@
+# Qwen4-35B-A3B on 3x Tesla V100 (q4_lite)
+
+Qwen4-35B-A3B is the first public model on the `qwen4exp` architecture at the `q4_lite` shape.  The engine has the
+shape (`-DSTRATA_GEOMETRY=q4_lite`); the published GGUF needs three conversions first.  This page is the recipe that
+ran on 3x V100-PCIE-16GB (GPUs 1-3, 48 GiB total), CUDA 12.6, engine 0.1.73.
+
+## 1. Build
+
+```sh
+cmake -S engine -B build-q4lite -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF \
+      -DSTRATA_EXPERIMENTAL_SM60=ON -DCMAKE_CUDA_ARCHITECTURES=70 \
+      -DSTRATA_GEOMETRY=q4_lite
+cmake --build build-q4lite --target strata -j 10
+```
+
+## 2. The trunk view and the pack
+
+The published file is `block_count` 41 (40 trunk + the in-file MTP block `blk.40`) and uses llama.cpp's merged
+tensors.  Write the 40-block trunk view, then pack it:
+
+```sh
+python terminal/tools/qwen4_split_gguf.py \
+    --gguf Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
+    --out  qwen4-35b-a3b-trunk40.gguf
+
+python terminal/tools/iq_pack.py \
+    --gguf qwen4-35b-a3b-trunk40.gguf --out pack-trunk40 --compat-bf16
+```
+
+`qwen4_split_gguf.py` cuts `block_count`, `nextn_predict_layers`, `compress_ratios` and `recurrent_layers` to the
+trunk and splits `attn_qkv_gate` / `ssm_beta_alpha` / `hc_*_down_inject` along the output dimension in llama.cpp's
+order.  A quantized row is self-contained, so the parts are byte-exact slices of the source - Q8_0/Q5_K/Q4_K/IQ4_XS
+bytes are not re-quantized.  The PLE/engram table (`per_layer_token_embd.weight`, 11.5 GB, IQ4_NL) stays in the
+original shard 2 and is read with `--ple-gguf`.
+
+## 3. Run
+
+```JSON
+{
+ "exe": "build-q4lite/strata",
+ "args": ["--pack", "pack-trunk40",
+          "--native", "qwen4-35b-a3b-trunk40.gguf",
+          "--native-dense-gguf", "qwen4-35b-a3b-trunk40.gguf",
+          "--ple-gguf", "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+          "--expert-profile", "expert-profile.bin",
+          "--expert-cache", "auto", "--prefill", "4096",
+          "--max-context", "32768", "--kv", "fp16",
+          "--spec", "2", "--vram-reserve-mib", "512"],
+ "gpu": [1, 2, 3], "layer_split": "auto",
+ "env": {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "STRATA_NO_ARENA_THP": "1"}
+}
+```
+
+`--native-dense-gguf` must name the trunk view: with only `--native` the engine adds the `--ple-gguf` file to the
+dense list as well, and every tensor it holds twice is refused as a duplicate.  `--ple-gguf` is **shard 2** (the
+file that holds `per_layer_token_embd.weight`), not shard 1.
+
+The expert profile is a uniform 40 x 256 ranking (the pack's table; `tools/make_profile.py --no-base --n-expert
+256` with 40 layers).
+
+## 4. Measured
+
+3x V100-PCIE-16GB, layer split 12/14/14 (0-11, 12-25, 26-39), `--kv fp16`, `--prefill 4096`, Q4_K_M.
+`tools/strata_bench.py`, 2 runs, thinking off:
+
+| Test | Result |
+| --- | --- |
+| chat decode (100 tokens) | 100.6-104.3 tok/s, first token 0.30-0.42 s |
+| 4K prompt | 2,550-2,626 tok/s, first token 1.55-1.60 s |
+| 16K prompt | 4,490-4,756 tok/s, first token 3.41-3.61 s |
+| agent turn decode | 98.8 tok/s median, cache hit 70.7% |
+
+Native context (`--max-context 1048576 --kv int8 --kv-resident 20480`): 1,048,576 cells live; a 1,035,830-token
+prompt answered its needle correctly after reading 560,694 new tokens at 2,883 tok/s (475,136 reused), 110 tok/s
+decode.  480,822-token prompt: 4,583 tok/s, 87 s.  94,518-token prompt: 6,327 tok/s, 15 s.  Pinned K/V for the full
+context is 3.09 GiB.
+
+Raw report: [2026-12-03-qwen4-35b-a3b-3x-v100](bench-results/2026-12-03-qwen4-35b-a3b-3x-v100/README.md).
+
+## 5. Neural MTP drafting and notes
+
+- **Neural MTP (`terminal/tools/qwen4_mtp_rt.py`).** The published `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` sidecar (and
+  `blk.40.*` in shard 1) uses the same underlying math as `core/mtp.cpp`, stored with llama.cpp's merged names:
+  `nextn.eh_proj` is `[fc_embedding | fc_hidden]` concatenated along columns, and `nextn.hc_head_{norm,down,up}` is
+  `hyper_connection_mixer.{hc_norm,input_mix_weight_down,input_mix_weight_up}`. Pack it into a runtime directory and
+  pass `--mtp <dir> --mtp-hnorm stream --spec 4`:
+
+  ```sh
+  python terminal/tools/qwen4_mtp_rt.py \
+      --gguf MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf \
+      --out  mtp-rt-iq4nl \
+      --experts iq4_nl
+
+  python terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256 --out expert-profile.bin
+  ```
+
+  `--experts iq4_nl` keeps all 256 MTP experts in 432 MiB VRAM (497 MiB total with dense Q8_0 weights); `--experts
+  native` preserves the original Q8_0 bytes (816 MiB experts, 881 MiB total).
+- **KV formats.** `--kv fp16|int8|q4_0|k8v4` are the existing ones; no bf16/fp8 storage on this path.
+
+## 6. Multi-GPU and parallel slots (all measured)
+
+Every run is `--kv int8`, thinking off, GPUs 1-3 (GPU 0 stays on the production NAMD job), stock `strata_bench.py`
+suite unless marked "concurrency" (8 simultaneous 128-token requests through `/v1/chat/completions`).
+
+### Default suite, one request at a time (c=1), 256K context
+
+| Cards | chat decode | 4K prompt | 16K prompt | agent decode |
+| --- | ---: | ---: | ---: | ---: |
+| 2x V100 | 101.7 tok/s (TTFT 0.28 s) | 2,548 tok/s (1.61 s) | 4,083 tok/s (3.98 s) | 96.7 tok/s |
+| 1x V100 | 77.8 tok/s | 2,498 tok/s | 2,606 tok/s | 81.0 tok/s |
+
+Raw reports: [2x V100](bench-results/2026-12-03-qwen4-35b-a3b-2x-v100/README.md),
+[1x V100](bench-results/2026-12-03-qwen4-35b-a3b-1x-v100/README.md).
+
+### Parallel streams (3x V100)
+
+| Config | Total KV | Per stream | Aggregate decode | Per stream |
+| --- | ---: | ---: | ---: | ---: |
+| 4 slots, 256K total | 262,144 | 65,536 | 166.6 tok/s | 47-72 tok/s |
+| 8 slots, 256K total (mini) | 262,144 | 32,768 | 205.0 tok/s | 28-50 tok/s |
+| 8 slots, 1M total | 1,048,576 | 131,072 | 200.2 tok/s | 24-51 tok/s |
+
+The 8-slot 1M run keeps the K/V in 1.29 GiB of pinned RAM per slot (10.3 GiB total), the expert arena in
+RAM, and lands at 10.2 / 11.5 / 13.1 GiB of the three cards' 16 GiB.  Two cards at the same 256K/8 slots:
+218.5 tok/s aggregate, 13.9 / 14.5 GiB used.
+
+## 7. 2M total KV across 8 streams (optimization pass)
+
+Target: 8 slots x 262,144 cells = 2,097,152 total, int8 KV, KV pinned in RAM, prefill strong, decode good for
+several users.  Config: `strata-qwen4-35b-a3b-2m-8s.json` (8 slots, `--kv int8 --kv-resident 20480
+--prefill 2048 --no-prefill-borrow --vram-reserve-mib 256`, `STRATA_BATCH_DECODE_SHARE=2.0`, GPUs 1-3).
+
+`--expert-cache auto` fits **all 10,240 profiled pairs** (3,072 + 3,584 + 3,584 slots, 5.31 / 6.34 / 7.11 GiB), so
+no expert misses are left to buy with VRAM; the free 2.4-4.5 GiB per card is prompt-path headroom.  Cards sit at
+11.5 / 12.8 / 13.6 GiB of 16.
+
+### Long decode (512 new tokens each)
+
+| Streams | Aggregate | Per stream |
+| ---: | ---: | ---: |
+| 4 | 145-181 tok/s | 62-75 tok/s (one outlier at 42) |
+| 8 | 224-250 tok/s | 35-58 tok/s |
+
+c=4 is the per-stream sweet spot (62-75 tok/s, the 50-60 target at 256K context); c=8 trades per-stream for
+aggregate throughput.
+
+### One reader + writers (45K-token prompt while 3 streams decode)
+
+The reader runs at ~5,900 tok/s (7.5 s for 44.6K tokens) and the writers fall to 9-33 tok/s during it (aggregate
+28-65 across runs).  This is compute contention, not expert-cache thrash: every expert is resident.  Tried and
+measured, none fixed it: `--batch-groups 2` (worse solo), `--prefill 8192` (same prompt speed, worse solo),
+`STRATA_BATCH_DECODE_SHARE=2.0` + `--no-prefill-borrow` (no gain here).  Interleaving decode inside a prefill
+chunk is the next engine change, not a flag.
